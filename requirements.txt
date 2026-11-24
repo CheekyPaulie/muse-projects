@@ -1,0 +1,6 @@
+requests>=2.31
+web3>=7.0
+python-dotenv>=1.0
+# IntentKit (Crestal) is an option for the agent framework — add it
+# during the build if the team chooses it over a plain Python loop.
+# intentkit>=0.1
