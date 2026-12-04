@@ -17,7 +17,7 @@ Voiceover: "Three agents. One checks the token, one checks the wallets, one exec
 
 - Paste a wallet address.
 - Show the checks: win rate, realized PnL, tokens created, age.
-- Result: PASS with reasons — and show a FAIL case ("16,522 tokens created — deployer, not a trader").
+- Result: PASS with reasons — and show a FAIL case ("17,518 tokens created as of Dec 4 — deployer, not a trader"; re-pull the live count at recording time).
 
 ## 1:40–2:25 — The gated trade (45s)
 

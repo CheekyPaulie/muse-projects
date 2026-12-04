@@ -1,0 +1,47 @@
+{
+  "meta": {
+    "caveat": "period=1d is a rolling 24h window ending at check time, not a disjoint ET calendar day. Counts match the daily tracker (CccSh2xw 0/14, AZLv3bQM 3/14, sSSSsssg 14/14 as of Dec 4, 2026). New live runs append today's 1d figure the same way.",
+    "last_updated": "2026-12-04",
+    "source": "Seeded Dec 4, 2026 from the daily green-day check log (slinger goal hidden_files/green-days.json), which records GMGN wallet_stats period=1d each morning ~09:00 ET."
+  },
+  "wallets": {
+    "AZLv3bQM1X1r4tWzmzhz6jEUKrLBTZ3ujtWXuQWCGvRb": {
+      "2026-11-30": 284.65,
+      "2026-12-01": 21.67,
+      "2026-12-02": 158.98,
+      "2026-12-03": -746.15,
+      "2026-12-04": 0.0
+    },
+    "CccSh2xwBvmiwiUwZRjQvktwTQHz8yypSPCKM3tHy1eU": {
+      "2026-11-30": 0.0,
+      "2026-12-01": 0.0,
+      "2026-12-02": 0.0,
+      "2026-12-03": 0.0,
+      "2026-12-04": 0.0
+    },
+    "sSSSsssgBAnBq6ovHf89iKSwe9h2bvLmfbat9v76nbr": {
+      "2026-11-13": 10043.98,
+      "2026-11-14": 8094.77,
+      "2026-11-15": 5339.56,
+      "2026-11-16": 5831.36,
+      "2026-11-17": 7446.17,
+      "2026-11-18": 13007.5,
+      "2026-11-19": 26738.94,
+      "2026-11-20": 14199.28,
+      "2026-11-21": 6883.01,
+      "2026-11-22": 4293.64,
+      "2026-11-23": 2103.95,
+      "2026-11-24": 6774.22,
+      "2026-11-25": 2849.13,
+      "2026-11-26": 3141.01,
+      "2026-11-27": 534.61,
+      "2026-11-28": 3029.73,
+      "2026-11-29": 1732.59,
+      "2026-11-30": 2800.38,
+      "2026-12-01": 2913.73,
+      "2026-12-02": 2607.15,
+      "2026-12-03": 1859.7,
+      "2026-12-04": 3357.85
+    }
+  }
+}
