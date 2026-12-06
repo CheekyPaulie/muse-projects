@@ -430,6 +430,20 @@ REQUIRED_CHECKS = (
 ALLOWED_STATUSES = ("PASS", "FAIL", "UNKNOWN")
 
 
+def _safe_detail(detail) -> str:
+    """Coerce a check detail to a plain string. A non-string detail is
+    stringified; an object whose __str__ raises becomes a placeholder
+    instead of crashing _verdict when reasons are formatted. (Dot
+    re-review, Dec 6, 2026: the previous version returned entry[1]
+    unchecked, so a hostile detail could throw inside an f-string.)"""
+    if isinstance(detail, str):
+        return detail
+    try:
+        return str(detail)
+    except Exception:
+        return "<unprintable detail>"
+
+
 def _coerce_check(name: str, entry) -> tuple[str, str]:
     """Normalize one check entry. A missing entry, a wrong shape (not a
     2-item tuple/list with a string status), or an unrecognized status
@@ -443,7 +457,7 @@ def _coerce_check(name: str, entry) -> tuple[str, str]:
         return ("UNKNOWN", f"{label}: invalid check shape — treated as no evidence")
     if entry[0] not in ALLOWED_STATUSES:
         return ("UNKNOWN", f"{label}: invalid status {entry[0]!r} — treated as no evidence")
-    return (entry[0], entry[1])
+    return (entry[0], _safe_detail(entry[1]))
 
 
 def _verdict(checks: dict[str, tuple[str, str]]) -> tuple[str, list[str]]:

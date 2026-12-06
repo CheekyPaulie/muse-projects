@@ -152,6 +152,25 @@ class TestSafetyVerdict(unittest.TestCase):
             verdict, _ = safety_verdict(checks)  # must not raise
             self.assertNotEqual(verdict, "SAFE")
 
+    def test_evil_detail_does_not_crash(self):
+        # A detail object whose __str__ raises must not throw inside
+        # _verdict's reason formatting (Dot re-review, Dec 6, 2026).
+        class EvilStr:
+            def __str__(self):
+                raise RuntimeError("boom")
+
+        checks = safety_checks()
+        checks["honeypot"] = ("FAIL", EvilStr())
+        verdict, reasons = safety_verdict(checks)  # must not raise
+        self.assertEqual(verdict, "AVOID")
+        self.assertIn("<unprintable detail>", "; ".join(reasons))
+
+    def test_nonstring_detail_is_coerced(self):
+        checks = safety_checks()
+        checks["honeypot"] = ("PASS", 42)
+        verdict, _ = safety_verdict(checks)
+        self.assertEqual(verdict, "SAFE")
+
 
 class TestScoutVerdict(unittest.TestCase):
     def test_all_pass_is_pass(self):
@@ -190,6 +209,25 @@ class TestScoutVerdict(unittest.TestCase):
             checks["tags"] = bad
             verdict, _ = scout_verdict(checks)  # must not raise
             self.assertEqual(verdict, "FAIL")
+
+    def test_evil_detail_does_not_crash(self):
+        # Scout formats every check's detail into reasons, so even a
+        # PASS check with a hostile detail must not throw.
+        class EvilStr:
+            def __str__(self):
+                raise RuntimeError("boom")
+
+        checks = scout_checks()
+        checks["tags"] = ("FAIL", EvilStr())
+        verdict, reasons = scout_verdict(checks)  # must not raise
+        self.assertEqual(verdict, "FAIL")
+        self.assertIn("<unprintable detail>", "; ".join(reasons))
+
+    def test_nonstring_detail_is_coerced(self):
+        checks = scout_checks()
+        checks["pnl_30d"] = ("PASS", 42)
+        verdict, _ = scout_verdict(checks)
+        self.assertEqual(verdict, "PASS")
 
 
 class TestGate(unittest.TestCase):
