@@ -1,4 +1,4 @@
-"""Orchestrator — the gate. Real logic built Dec 5 (hackathon)."""
+"""Orchestrator — the gate (built Dec 5, 2026)."""
 
 __all__ = ["decide", "run_request"]
 

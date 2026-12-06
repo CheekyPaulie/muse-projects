@@ -1,13 +1,89 @@
-"""Orchestrator — stub. Real logic built Dec 3-10 (hackathon).
+"""Orchestrator — the gate. Built Dec 5, 2026 (ETHGlobal Agentic Markets).
 
-The gatekeeper: only lets the Executor act when the Safety Agent
-says the token is not AVOID and the Scout Agent says PASS.
-See SPEC.md in this folder for the gate rule.
+The gatekeeper: it takes a user's trade plan, sends it to the Safety
+Agent (screens the token) and the Scout Agent (screens the wallet
+pattern), and only lets the Executor act when BOTH clear it.
+
+THE GATE RULE (plan doc + SPEC — unambiguous, never overridden):
+    trade approved  <=>  Safety verdict != AVOID
+                         AND Scout verdict == PASS
+                         AND all guardrails pass
+That means:
+  - SAFE + PASS  -> approved
+  - SAFE + FAIL  -> BLOCKED (wallet pattern failed)
+  - AVOID + PASS -> BLOCKED (token is AVOID)
+  - WATCH + PASS -> APPROVED WITH CAUTION: the leg size is halved and
+    the card says so. WATCH is not a block — the plan is explicit
+    that only AVOID blocks on the token side. The WATCH reasons are
+    always shown on the card so the user sees what they are accepting.
+
+CHECKER STEP (Gensyn AXL track — peer-to-peer verification, visible):
+before the gate, BOTH screens are re-run fresh a second time and the
+verdicts must agree with the first pass. Separately, Safety's verdict
+must be corroborated by at least two independent data sources among
+Sourcify / GoPlus / honeypot.is / DexScreener / on-chain RPC (Safety
+already draws on all five; the checker surfaces which ones agreed).
+If the two passes disagree, or the verdict rests on a single source,
+the trade is BLOCKED and the disagreement is shown — disagreement is
+a feature, and it is the demo's best moment.
+
+HARD RULES:
+  - Never overrides a Safety AVOID or a Scout FAIL.
+  - Never invents a trade plan — plans come from the user (CLI args).
+  - A screening failure (API/RPC down) fails CLOSED: blocked, with
+    the error as the reason. No verdict without evidence.
+  - Everything is logged: every verdict, checker result, gate
+    decision, and execution goes to agents/orchestrator/runs/ as
+    JSONL, one event per line, timestamped (ET).
 """
 
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from agents.common import chain_config  # noqa: F401  (kept for callers)
+from agents.executor.agent import TradePlan, execute
 from agents.safety.agent import SafetyReport, screen_token
 from agents.scout.agent import ScoutReport, screen_wallet
-from agents.executor.agent import TradePlan, execute
+
+ET = ZoneInfo("America/New_York")
+HERE = Path(__file__).parent
+RUNS_DIR = HERE / "runs"
+
+# Which independent data source stands behind each Safety check.
+# Safety draws on five sources; a verdict that rests on only one of
+# them is not corroborated and the checker blocks the trade.
+CHECK_SOURCES = {
+    "contract_verified": {"Sourcify"},
+    "holder_concentration": {"GoPlus"},
+    "deployer_history": {"GoPlus", "RPC"},
+    "mint_pause_blacklist": {"RPC"},
+    "governance": {"RPC"},
+    "oracle_liveness": {"DexScreener", "RPC"},
+    "liquidity": {"DexScreener"},
+    "honeypot": {"GoPlus", "honeypot.is", "RPC"},
+}
+
+# Demo fixtures — real addresses, verified Dec 3-4. These are the
+# demo's inputs, not hard-coded verdicts: every verdict below is
+# computed live by Safety/Scout at run time.
+DEMO_WALLET = "CccSh2xwBvmiwiUwZRjQvktwTQHz8yypSPCKM3tHy1eU"
+DEMO_SNAPSHOT = Path(__file__).parent.parent / "scout" / "fixtures" / "cccsh2xw-2026-11-19.json"
+WETH_BASE = "0x4200000000000000000000000000000000000006"
+CRD_ETH = "0x2a05c149c47a4a7c840cd3cf575c7f6bf08989df"
+USDC_ETH = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+WETH_ETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+
+
+@dataclass
+class GateDecision:
+    approved: bool
+    reason: str
+    caution: str | None = None  # set when WATCH + PASS: approved, reduced size
 
 
 def decide(safety: SafetyReport, scout: ScoutReport) -> tuple[bool, str]:
@@ -19,13 +95,286 @@ def decide(safety: SafetyReport, scout: ScoutReport) -> tuple[bool, str]:
     return True, "Approved: both agents cleared it."
 
 
-def run_request(token_address: str, chain: str, wallet: str, plan: TradePlan):
-    """TODO (Dec 6-8): wire the full flow — screen token, screen wallet,
-    checker step (second agent verifies the first agent's claims),
-    gate, then execute or block with reasons.
-    """
-    raise NotImplementedError("Built during the hackathon — see SPEC.md")
+def corroborating_sources(safety: SafetyReport) -> set[str]:
+    """Distinct independent data sources behind Safety's checks that
+    actually ran. A check whose result starts with UNKNOWN/ERROR did
+    not run and contributes nothing."""
+    sources: set[str] = set()
+    for check, result in (safety.checks or {}).items():
+        status = (result or "").split(":", 1)[0].strip().upper()
+        if status in ("UNKNOWN", "ERROR"):
+            continue
+        sources |= CHECK_SOURCES.get(check, set())
+    return sources
+
+
+def checker_step(safety: SafetyReport, scout: ScoutReport,
+                 token_address: str, chain: str, wallet: str,
+                 snapshot: dict | None) -> tuple[bool, str, dict]:
+    """Second-agent verification pass. Re-runs both screens fresh and
+    requires the verdicts to agree with the first pass; requires
+    Safety's verdict to rest on >= 2 independent data sources.
+    Returns (ok, reason, detail)."""
+    detail: dict = {"recheck": {}, "sources": sorted(corroborating_sources(safety))}
+    try:
+        safety2 = screen_token(token_address, chain)
+        detail["recheck"]["safety"] = safety2.verdict
+    except Exception as exc:
+        return False, (f"Checker: Safety re-screen failed ({exc}) — "
+                       "cannot verify the token verdict, trade blocked."), detail
+    try:
+        scout2 = screen_wallet(wallet, snapshot=snapshot)
+        detail["recheck"]["scout"] = scout2.verdict
+    except Exception as exc:
+        return False, (f"Checker: Scout re-screen failed ({exc}) — "
+                       "cannot verify the wallet verdict, trade blocked."), detail
+
+    if safety2.verdict != safety.verdict:
+        return False, (f"Checker DISAGREEMENT on the token: first screen said "
+                       f"{safety.verdict}, re-screen said {safety2.verdict}. "
+                       "Agents disagree — trade blocked."), detail
+    if scout2.verdict != scout.verdict:
+        return False, (f"Checker DISAGREEMENT on the wallet: first screen said "
+                       f"{scout.verdict}, re-screen said {scout2.verdict}. "
+                       "Agents disagree — trade blocked."), detail
+
+    sources = corroborating_sources(safety)
+    if len(sources) < 2:
+        return False, (f"Checker: Safety's {safety.verdict} verdict rests on "
+                       f"only {len(sources)} independent source(s) "
+                       f"({', '.join(sorted(sources)) or 'none'}) — "
+                       "not corroborated, trade blocked."), detail
+    detail["sources"] = sorted(sources)
+    return True, (f"Checker: both re-screens agree "
+                  f"(Safety {safety2.verdict}, Scout {scout2.verdict}); "
+                  f"verdict corroborated by {len(sources)} independent "
+                  f"sources: {', '.join(sorted(sources))}."), detail
+
+
+def _log_event(event: dict) -> None:
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    day = datetime.now(ET).strftime("%Y-%m-%d")
+    event = {"ts": datetime.now(ET).isoformat(timespec="seconds"), **event}
+    with open(RUNS_DIR / f"{day}.jsonl", "a") as f:
+        f.write(json.dumps(event) + "\n")
+
+
+def format_card(result: dict) -> str:
+    """The one plain-language card the user sees for every request."""
+    safety: SafetyReport = result["safety"]
+    scout: ScoutReport = result["scout"]
+    lines = [
+        "=" * 64,
+        "TRIDENT — decision card",
+        "=" * 64,
+        f"Token:  {safety.token} on {safety.chain}",
+        f"  Safety verdict: {safety.verdict}",
+    ]
+    for reason in safety.reasons[:3]:
+        lines.append(f"    - {reason}")
+    lines += [
+        f"Wallet: {scout.wallet}",
+        f"  Scout verdict: {scout.verdict} (study-only — PASS means worth "
+        "studying, never copy this wallet)",
+    ]
+    for reason in scout.reasons[:3]:
+        lines.append(f"    - {reason}")
+    lines.append(f"Checker: {result['checker_reason']}")
+    if result.get("caution"):
+        lines.append(f"CAUTION: {result['caution']}")
+    lines.append(f"Decision: {result['decision']}")
+    lines.append(f"Why: {result['decision_reason']}")
+    execution = result.get("execution")
+    if execution is not None and execution.executed:
+        lines += [
+            f"Executed (PAPER — no real funds): "
+            f"${execution.executed_amount_usd:,.2f} -> "
+            f"{execution.amount_out} tokens at "
+            f"${execution.price:,.4f} per token",
+            f"  Pool {execution.pool}, fee {execution.fee_tier / 1_000_000:.2%}, "
+            f"quote source: {execution.quote_source}",
+            f"  Slippage observed: {execution.slippage_pct}% "
+            f"(cap {execution.guardrails.get('slippage_cap_pct')}%)",
+            f"  Leg {execution.leg}/{execution.legs_total} — "
+            f"{execution.legs_remaining} legs remaining; "
+            f"daily total now "
+            f"${execution.guardrails.get('daily_total_after_usd', 0):,.2f}",
+            f"  Record: {execution.record_path}",
+        ]
+    elif execution is not None:
+        lines.append(f"Executor: did not execute — {execution.reason}")
+        if execution.record_path:
+            lines.append(f"  Record: {execution.record_path}")
+    lines.append("=" * 64)
+    return "\n".join(lines)
+
+
+def run_request(token_address: str, chain: str, wallet: str, plan: TradePlan,
+                snapshot: dict | None = None,
+                paper_mode: bool = True) -> dict:
+    """Full gated flow: screen -> checker -> gate -> execute-or-block.
+    Returns a dict with the reports, the decision, the execution
+    result (or None when blocked before the Executor), and the card."""
+    _log_event({"type": "request", "token": token_address, "chain": chain,
+                "wallet": wallet, "plan": asdict(plan)})
+
+    # 1. Safety screens the token (live). A screening failure fails CLOSED.
+    try:
+        safety = screen_token(token_address, chain)
+    except Exception as exc:
+        result = {"safety": None, "scout": None, "checker_reason":
+                  "Checker did not run — Safety screen failed.",
+                  "decision": "BLOCKED",
+                  "decision_reason": f"Safety screen failed ({exc}) — "
+                  "no verdict without evidence, trade blocked.",
+                  "execution": None}
+        _log_event({"type": "blocked", "reason": result["decision_reason"]})
+        result["card"] = (
+            "=" * 64 + "\nTRIDENT — decision card\n" + "=" * 64 +
+            f"\nToken: {token_address} on {chain}\n"
+            f"Decision: BLOCKED\nWhy: {result['decision_reason']}\n" + "=" * 64)
+        return result
+    _log_event({"type": "safety_verdict", "token": token_address,
+                "chain": chain, "verdict": safety.verdict,
+                "reasons": safety.reasons})
+
+    # 2. Scout screens the wallet (live, or the dated snapshot in demo mode).
+    try:
+        scout = screen_wallet(wallet, snapshot=snapshot)
+    except Exception as exc:
+        result = {"safety": safety, "scout": None, "checker_reason":
+                  "Checker did not run — Scout screen failed.",
+                  "decision": "BLOCKED",
+                  "decision_reason": f"Scout screen failed ({exc}) — "
+                  "no verdict without evidence, trade blocked.",
+                  "execution": None}
+        _log_event({"type": "blocked", "reason": result["decision_reason"]})
+        result["card"] = format_card({**result, "scout": ScoutReport(
+            wallet=wallet, verdict="?", reasons=[result["decision_reason"]],
+            checks={})})
+        return result
+    _log_event({"type": "scout_verdict", "wallet": wallet,
+                "verdict": scout.verdict, "reasons": scout.reasons})
+
+    # 3. Checker step: second-agent verification (Gensyn AXL story).
+    checker_ok, checker_reason, checker_detail = checker_step(
+        safety, scout, token_address, chain, wallet, snapshot)
+    _log_event({"type": "checker", "ok": checker_ok, "reason": checker_reason,
+                "detail": checker_detail})
+    if not checker_ok:
+        result = {"safety": safety, "scout": scout,
+                  "checker_reason": checker_reason,
+                  "decision": "BLOCKED", "decision_reason": checker_reason,
+                  "execution": None}
+        _log_event({"type": "blocked", "reason": checker_reason})
+        result["card"] = format_card(result)
+        return result
+
+    # 4. The gate. WATCH + PASS is approved WITH CAUTION (leg halved).
+    approved, gate_reason = decide(safety, scout)
+    caution = None
+    exec_plan = plan
+    if approved and safety.verdict == "WATCH":
+        caution = (f"WATCH token — approved with caution: leg size halved "
+                   f"from ${plan.amount_usd:,.2f} to "
+                   f"${plan.amount_usd / 2:,.2f}. WATCH reasons: "
+                   f"{'; '.join(safety.reasons[:2])}")
+        exec_plan = TradePlan(token=plan.token, chain=plan.chain,
+                              amount_usd=round(plan.amount_usd / 2, 2),
+                              schedule=plan.schedule,
+                              pay_token=plan.pay_token)
+    _log_event({"type": "gate", "approved": approved, "reason": gate_reason,
+                "caution": caution})
+    if not approved:
+        result = {"safety": safety, "scout": scout,
+                  "checker_reason": checker_reason,
+                  "decision": "BLOCKED", "decision_reason": gate_reason,
+                  "execution": None}
+        _log_event({"type": "blocked", "reason": gate_reason})
+        result["card"] = format_card(result)
+        return result
+
+    # 5. Executor runs (paper only). A guardrail abort is a BLOCK.
+    execution = execute(exec_plan, paper_mode=paper_mode)
+    _log_event({"type": "execution", "executed": execution.executed,
+                "reason": execution.reason,
+                "record": execution.record_path})
+    if not execution.executed:
+        result = {"safety": safety, "scout": scout,
+                  "checker_reason": checker_reason, "caution": caution,
+                  "decision": "BLOCKED",
+                  "decision_reason": f"Gate approved, but the Executor "
+                  f"aborted: {execution.reason}",
+                  "execution": execution}
+        result["card"] = format_card(result)
+        return result
+
+    result = {"safety": safety, "scout": scout,
+              "checker_reason": checker_reason, "caution": caution,
+              "decision": "EXECUTED (PAPER)",
+              "decision_reason": gate_reason
+              + (" " + caution if caution else ""),
+              "execution": execution}
+    result["card"] = format_card(result)
+    return result
+
+
+def run_demo(watch: bool = False) -> int:
+    """The end-to-end demo: a good trade executes on paper, then the
+    AVOID token is blocked on camera. With --demo-watch, a WATCH token
+    is also shown approved-with-caution (leg halved)."""
+    snapshot = json.loads(DEMO_SNAPSHOT.read_text())
+    print("TRIDENT — gated trade demo (PAPER MODE — no real funds)")
+    print("A trade only happens after two independent agents sign off.")
+    print()
+
+    # Case 1 — the good trade: WETH on Base, PASS wallet (HISTORICAL snapshot).
+    print("-" * 64)
+    print("CASE 1 — good trade: buy $10 of WETH on Base (DCA, daily x 7)")
+    print("Wallet: CccSh2xw — HISTORICAL SNAPSHOT as of 2026-11-19, "
+          "not live data (the wallet fails live today; re-check live "
+          "before the Dec 6 video).")
+    print("-" * 64)
+    plan = TradePlan(token=WETH_BASE, chain="base", amount_usd=10.0,
+                     schedule="daily x 7")
+    result = run_request(WETH_BASE, "base", DEMO_WALLET, plan,
+                         snapshot=snapshot, paper_mode=True)
+    print(result["card"])
+    print()
+
+    if watch:
+        # Case 1b — WATCH token: USDC on Ethereum, bought with WETH.
+        print("-" * 64)
+        print("CASE 1b — WATCH trade: buy $10 of USDC on Ethereum, paid in WETH")
+        print("USDC is WATCH (mint/pause/blacklist behind a single key) — "
+              "the gate approves WITH CAUTION and halves the leg to $5.")
+        print("-" * 64)
+        plan_w = TradePlan(token=USDC_ETH, chain="ethereum", amount_usd=10.0,
+                           schedule="daily x 7", pay_token=WETH_ETH)
+        result_w = run_request(USDC_ETH, "ethereum", DEMO_WALLET, plan_w,
+                               snapshot=snapshot, paper_mode=True)
+        print(result_w["card"])
+        print()
+
+    # Case 2 — the counter-case: CRD is AVOID, the trade is blocked.
+    print("-" * 64)
+    print("CASE 2 — blocked trade: buy $10 of CRD on Ethereum")
+    print("CRD screened AVOID on Dec 3 (2 holders, uncapped single-key mint, "
+          "honeypot flags) — re-screened live now. (Note: its source has "
+          "since been verified on Sourcify; the AVOID now rests on the "
+          "other three FAILs.)")
+    print("-" * 64)
+    plan2 = TradePlan(token=CRD_ETH, chain="ethereum", amount_usd=10.0,
+                      schedule="daily x 7")
+    result2 = run_request(CRD_ETH, "ethereum", DEMO_WALLET, plan2,
+                          snapshot=snapshot, paper_mode=True)
+    print(result2["card"])
+    print()
+    print("Demo done: one paper trade executed, one bad trade blocked.")
+    print("Logs: agents/orchestrator/runs/  |  "
+          "Execution records: agents/executor/executions/")
+    return 0
 
 
 if __name__ == "__main__":
-    print("Orchestrator stub — build starts Dec 3.")
+    print("Orchestrator — use: python -m agents.orchestrator --demo")

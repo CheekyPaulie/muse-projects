@@ -1,4 +1,4 @@
-"""Executor Agent — stub. Real logic built Dec 5 (hackathon)."""
+"""Executor Agent — Uniswap DCA, paper mode only (built Dec 5, 2026)."""
 
 __all__ = ["ExecutionResult", "TradePlan", "execute"]
 

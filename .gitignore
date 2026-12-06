@@ -5,3 +5,7 @@ venv/
 .env
 *.log
 .DS_Store
+# Runtime artifacts (generated on every run — never commit)
+agents/executor/executions/
+agents/executor/daily_ledger.json
+agents/orchestrator/runs/

@@ -1,7 +1,10 @@
-# Trident — three agents, one platform (working title)
+# Trident — three agents, one platform
 
-**ETHGlobal Agentic Markets, Dec 3–10, 2026 — starter scaffold.**
-Structure only. The real agent logic is built during the hackathon (Dec 3–10); this scaffold is the starting point, not the submission.
+**ETHGlobal Agentic Markets, Dec 3–6, 2026 — submissions close Sun Dec 6,
+12:00 p.m. ET.** All three agents are built: Safety (Dec 3), Scout
+(Dec 4), Executor + Orchestrator gate (Dec 5). Demo: `python -m
+agents.orchestrator --demo` — a good trade executes on paper, a bad
+trade is blocked on camera.
 
 ## The idea in one line
 
@@ -25,13 +28,24 @@ A trade only happens after two independent agents sign off on it — and a bad t
 - **ENS — Best ENS Integration for AI Agents ($2,500):** each agent gets its own onchain name/identity.
 - **Crestal / IntentKit ($2,000):** build the agents as IntentKit skills if time allows.
 
-## Quickstart (after Dec 3)
+## Quickstart
 
 ```bash
 cp .env.example .env   # fill in API keys — never commit .env
 pip install -r requirements.txt
-python -m agents.orchestrator --demo
+python -m agents.orchestrator --demo          # gated demo: paper trade + blocked trade
+python -m agents.orchestrator --demo-watch    # demo plus the WATCH approved-with-caution case
+python -m agents.safety.agent <token> <ethereum|base>   # screen one token
+python -m agents.scout.agent <wallet> [--snapshot <path>]  # screen one wallet
+python -m agents.executor.agent --token <addr> --chain base --amount-usd 10  # one paper leg
 ```
+
+No API keys are needed for the demo: Safety, Scout, and the Executor's
+Uniswap V3 quoter all work off public APIs/RPCs. `UNISWAP_API_KEY` is
+optional (Labs API quote path); `GMGN_API_KEY` is optional for Scout.
+`TRIDENT_KILL_SWITCH=1` (or a file `agents/executor/KILL_SWITCH`)
+stops the Executor at once. Guardrail defaults: $100 max per swap,
+1% slippage cap, $500/day cap — see `agents/executor/agent.py`.
 
 ## Repo layout
 
@@ -48,6 +62,6 @@ docs/          Submission checklist
 ## Rules the build follows
 
 - **Read-only analysis, always.** Safety and Scout never trade, never move funds, never publish anything.
-- **Paper / testnet mode in the demo.** The Executor never touches real money during the hackathon.
+- **Paper / testnet mode in the demo.** The Executor never touches real money during the hackathon. Live execution is not implemented — `paper_mode=False` is refused.
 - **No automation of pump.fun Callouts or trading.** Scout is analysis only — it studies wallets, it does not copy them and it does not post.
-- **Built Dec 3–10.** This scaffold is structure + specs; the agent logic is written during the event.
+- **Built Dec 3–6.** The scaffold was structure + specs; the agent logic was written during the event.
