@@ -20,7 +20,12 @@ That means:
     approved WATCH + PASS with a halved leg.)
   - Any incomplete report, or a verdict outside SAFE/WATCH/AVOID or
     PASS/FAIL, -> BLOCKED. The gate validates report completeness
-    independently of the verdict functions.
+    independently of the verdict functions, and it enforces the
+    verdict itself: every required Safety check must be PASS and every
+    required Scout check must be PASS. A report whose verdict string
+    says SAFE/PASS while its checks say otherwise is BLOCKED.
+    (Hardened Dec 6, 2026, on Dot's re-review: the gate used to trust
+    the verdict labels and only check that statuses were recognized.)
 
 CHECKER STEP (Gensyn AXL track — peer-to-peer verification, visible):
 before the gate, BOTH screens are re-run fresh a second time and the
@@ -45,6 +50,7 @@ HARD RULES:
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -119,11 +125,24 @@ SAFETY_ALLOWED_STATUSES = {"PASS", "FAIL", "WATCH", "UNKNOWN"}
 SCOUT_ALLOWED_STATUSES = {"PASS", "FAIL", "UNKNOWN"}
 
 
-def _report_statuses(checks: dict | None) -> dict[str, str]:
-    """Parse the 'STATUS: detail' strings in a report's checks dict."""
-    out: dict[str, str] = {}
+_STATUS_RE = re.compile(r"^\s*([A-Z]+)\s*:")
+
+
+def _report_statuses(checks: dict | None) -> dict[str, str | None]:
+    """Parse the 'STATUS: detail' strings in a report's checks dict.
+
+    Strict on purpose (Dot re-review, Dec 6, 2026): a value that is not
+    a string, or a string without a 'STATUS:' prefix, parses to None
+    instead of a status. The old version called .split() on whatever it
+    was handed, so an object with a crafted split() could fake a PASS.
+    """
+    out: dict[str, str | None] = {}
     for name, result in (checks or {}).items():
-        out[name] = (result or "").split(":", 1)[0].strip().upper()
+        if not isinstance(result, str):
+            out[name] = None
+            continue
+        match = _STATUS_RE.match(result)
+        out[name] = match.group(1) if match else None
     return out
 
 
@@ -152,6 +171,11 @@ def decide(safety: SafetyReport, scout: ScoutReport) -> tuple[bool, str]:
     that comes from missing evidence (UNKNOWN). AVOID, any Scout
     non-PASS, an unknown verdict, or an incomplete report is blocked.
     (DOT review, Dec 6, 2026: the previous rule approved WATCH + PASS.)
+
+    The gate does not trust the verdict labels: after the completeness
+    check it enforces that every required check is actually PASS on
+    both sides, so a hand-built report that claims SAFE/PASS while its
+    checks say otherwise is blocked. (Dot re-review, Dec 6, 2026.)
     """
     if safety.verdict not in ("SAFE", "WATCH", "AVOID"):
         return False, f"Blocked: unrecognized Safety verdict {safety.verdict!r} — no verdict without evidence"
@@ -162,6 +186,16 @@ def decide(safety: SafetyReport, scout: ScoutReport) -> tuple[bool, str]:
     if not _reports_complete(safety, scout):
         return False, ("Blocked: incomplete screening report — a verdict must rest on "
                        "all 8 Safety checks and all 8 Scout checks with recognized statuses")
+    s = _report_statuses(getattr(safety, "checks", None))
+    if any(s.get(name) != "PASS" for name in SAFETY_REQUIRED_CHECKS):
+        bad = [n for n in SAFETY_REQUIRED_CHECKS if s.get(n) != "PASS"]
+        return False, (f"Blocked: Safety report is not all PASS — "
+                       f"{', '.join(bad)} did not pass, whatever the verdict says")
+    w = _report_statuses(getattr(scout, "checks", None))
+    if any(w.get(name) != "PASS" for name in SCOUT_REQUIRED_CHECKS):
+        bad = [n for n in SCOUT_REQUIRED_CHECKS if w.get(n) != "PASS"]
+        return False, (f"Blocked: Scout report is not all PASS — "
+                       f"{', '.join(bad)} did not pass, whatever the verdict says")
     if safety.verdict == "WATCH":
         return False, (f"Blocked: token is WATCH — held for review, not approved. "
                        f"{'; '.join(safety.reasons[:2])}")
@@ -173,11 +207,11 @@ def decide(safety: SafetyReport, scout: ScoutReport) -> tuple[bool, str]:
 def corroborating_sources(safety: SafetyReport) -> set[str]:
     """Distinct independent data sources behind Safety's checks that
     actually ran. A check whose result starts with UNKNOWN/ERROR did
-    not run and contributes nothing."""
+    not run and contributes nothing. Uses the same strict parser as the
+    gate, so a malformed check value contributes nothing either."""
     sources: set[str] = set()
-    for check, result in (safety.checks or {}).items():
-        status = (result or "").split(":", 1)[0].strip().upper()
-        if status in ("UNKNOWN", "ERROR"):
+    for check, status in _report_statuses(safety.checks).items():
+        if status is None or status in ("UNKNOWN", "ERROR"):
             continue
         sources |= CHECK_SOURCES.get(check, set())
     return sources

@@ -430,28 +430,36 @@ REQUIRED_CHECKS = (
 ALLOWED_STATUSES = ("PASS", "FAIL", "UNKNOWN")
 
 
+def _coerce_check(name: str, entry) -> tuple[str, str]:
+    """Normalize one check entry. A missing entry, a wrong shape (not a
+    2-item tuple/list with a string status), or an unrecognized status
+    becomes UNKNOWN ("no evidence"). A malformed entry can never crash
+    _verdict or silently contribute to a PASS. (Dot re-review, Dec 6,
+    2026: the previous version indexed entry[0] unchecked.)"""
+    label = name.replace("_", " ")
+    if entry is None:
+        return ("UNKNOWN", f"{label}: no evidence — check missing from report")
+    if not isinstance(entry, (tuple, list)) or len(entry) != 2 or not isinstance(entry[0], str):
+        return ("UNKNOWN", f"{label}: invalid check shape — treated as no evidence")
+    if entry[0] not in ALLOWED_STATUSES:
+        return ("UNKNOWN", f"{label}: invalid status {entry[0]!r} — treated as no evidence")
+    return (entry[0], entry[1])
+
+
 def _verdict(checks: dict[str, tuple[str, str]]) -> tuple[str, list[str]]:
     """PASS only if every REQUIRED_CHECKS entry is present and explicitly
     PASS. Anything else names the exact check that decided it. An
     UNKNOWN check blocks a PASS — a verdict never rests on a check that
-    did not run, and a missing or invalid entry counts as not run."""
+    did not run, and a missing, misshapen or invalid entry counts as
+    not run."""
     normalized: dict[str, tuple[str, str]] = {}
     for name in REQUIRED_CHECKS:
-        entry = checks.get(name)
-        if entry is None:
-            normalized[name] = ("UNKNOWN", f"{name.replace('_', ' ')}: no evidence — check missing from report")
-        elif entry[0] not in ALLOWED_STATUSES:
-            normalized[name] = ("UNKNOWN", f"{name.replace('_', ' ')}: invalid status {entry[0]!r} — treated as no evidence")
-        else:
-            normalized[name] = entry
+        normalized[name] = _coerce_check(name, checks.get(name))
     # An extra check the contract does not know about is still evidence:
     # a FAIL or UNKNOWN there must not be silently dropped.
     for name, entry in checks.items():
         if name not in REQUIRED_CHECKS:
-            if entry[0] not in ALLOWED_STATUSES:
-                normalized[name] = ("UNKNOWN", f"{name.replace('_', ' ')}: invalid status {entry[0]!r} — treated as no evidence")
-            else:
-                normalized[name] = entry
+            normalized[name] = _coerce_check(name, entry)
     checks = normalized
 
     fails = {k: v for k, v in checks.items() if v[0] in ("FAIL", "UNKNOWN")}

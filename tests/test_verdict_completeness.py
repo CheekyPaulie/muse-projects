@@ -12,6 +12,15 @@ Covers DOT findings 1-3:
      invalid report.
   3. The gate must approve only a complete SAFE + complete PASS;
      WATCH is held for review, and incomplete reports are blocked.
+
+Plus Dot's Dec 6 re-review hardening:
+  4. The gate enforces PASS statuses itself instead of trusting the
+     verdict labels, so a report that claims SAFE/PASS while its
+     checks say otherwise is blocked.
+  5. Status parsing is strict: non-string check values and strings
+     without a 'STATUS:' prefix parse to no status.
+  6. Malformed check entries (wrong shape) become UNKNOWN instead of
+     crashing _verdict.
 """
 
 from __future__ import annotations
@@ -129,6 +138,20 @@ class TestSafetyVerdict(unittest.TestCase):
         verdict, _ = safety_verdict(checks)
         self.assertEqual(verdict, "AVOID")
 
+    def test_string_entry_is_not_safe(self):
+        # A "PASS: ok" string is not a (status, detail) tuple.
+        checks = safety_checks()
+        checks["honeypot"] = "PASS: ok"
+        verdict, _ = safety_verdict(checks)
+        self.assertNotEqual(verdict, "SAFE")
+
+    def test_misshapen_entries_do_not_crash_and_are_not_safe(self):
+        for bad in ([], ("PASS",), 42, None):
+            checks = safety_checks()
+            checks["honeypot"] = bad
+            verdict, _ = safety_verdict(checks)  # must not raise
+            self.assertNotEqual(verdict, "SAFE")
+
 
 class TestScoutVerdict(unittest.TestCase):
     def test_all_pass_is_pass(self):
@@ -160,6 +183,13 @@ class TestScoutVerdict(unittest.TestCase):
         checks = scout_checks(tokens_created=("FAIL", "17,518 tokens created"))
         verdict, _ = scout_verdict(checks)
         self.assertEqual(verdict, "FAIL")
+
+    def test_misshapen_entries_do_not_crash_and_are_fail(self):
+        for bad in ("PASS: ok", [], ("PASS",), 42, None):
+            checks = scout_checks()
+            checks["tags"] = bad
+            verdict, _ = scout_verdict(checks)  # must not raise
+            self.assertEqual(verdict, "FAIL")
 
 
 class TestGate(unittest.TestCase):
@@ -213,6 +243,50 @@ class TestGate(unittest.TestCase):
         bad_status["honeypot"] = "BOGUS: unrecognized"
         self.assertFalse(_reports_complete(safety_report("SAFE", bad_status),
                                           scout_report("PASS")))
+
+    def test_safe_verdict_with_fail_check_is_blocked(self):
+        # Verdict says SAFE but the checks say otherwise: the gate must
+        # enforce the checks, not the label.
+        checks = {k: f"{s}: {d}" for k, (s, d) in safety_checks().items()}
+        checks["honeypot"] = "FAIL: obvious honeypot"
+        approved, reason = decide(safety_report("SAFE", checks), scout_report("PASS"))
+        self.assertFalse(approved)
+        self.assertIn("not all PASS", reason)
+
+    def test_pass_verdict_with_fail_check_is_blocked(self):
+        checks = {k: f"{s}: {d}" for k, (s, d) in scout_checks().items()}
+        checks["tokens_created"] = "FAIL: 17,518 tokens created"
+        approved, reason = decide(safety_report("SAFE"), scout_report("PASS", checks))
+        self.assertFalse(approved)
+        self.assertIn("not all PASS", reason)
+
+    def test_fake_split_object_is_blocked(self):
+        # An object with a crafted split() must not fake a PASS status.
+        class FakeSplit:
+            def split(self, sep, maxsplit=None):
+                return ["PASS"]
+
+        fake_safety = {name: FakeSplit() for name in SAFETY_CHECKS}
+        fake_scout = {name: FakeSplit() for name in SCOUT_CHECKS}
+        self.assertFalse(_reports_complete(safety_report("SAFE", fake_safety),
+                                          scout_report("PASS", fake_scout)))
+        approved, _ = decide(safety_report("SAFE", fake_safety),
+                             scout_report("PASS", fake_scout))
+        self.assertFalse(approved)
+
+    def test_status_without_colon_is_blocked(self):
+        checks = {name: "PASS" for name in SAFETY_CHECKS}
+        self.assertFalse(_reports_complete(safety_report("SAFE", checks),
+                                          scout_report("PASS")))
+        approved, _ = decide(safety_report("SAFE", checks), scout_report("PASS"))
+        self.assertFalse(approved)
+
+    def test_nonstring_check_value_is_blocked(self):
+        checks = {name: 1 for name in SAFETY_CHECKS}
+        self.assertFalse(_reports_complete(safety_report("SAFE", checks),
+                                          scout_report("PASS")))
+        approved, _ = decide(safety_report("SAFE", checks), scout_report("PASS"))
+        self.assertFalse(approved)
 
 
 class TestProviderNulls(unittest.TestCase):

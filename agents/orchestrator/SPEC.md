@@ -19,6 +19,12 @@ Anything else = blocked, with the reasons in plain words.
 - **Completeness is validated at the gate, independently of the verdict
   functions:** both reports must carry all 8 checks with recognized
   statuses, or the trade is blocked.
+- **The gate enforces the verdict itself (Dec 6, 2026, Dot re-review):**
+  every required Safety check must be PASS and every required Scout
+  check must be PASS. A report whose verdict string says SAFE/PASS
+  while its checks say otherwise is blocked. Check values are parsed
+  strictly — non-strings and strings without a `STATUS:` prefix parse
+  to no status at all.
 
 ## How the agents talk (Gensyn AXL track)
 
