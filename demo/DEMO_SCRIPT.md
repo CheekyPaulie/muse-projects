@@ -54,9 +54,10 @@ Same `--demo` run, CASE 1 continues on the same card:
   visible during the Executor section.
 - Optional WATCH case (`--demo-watch`, CASE 1b): USDC on Ethereum is
   **WATCH** (mint/pause/blacklist behind a single key) — the gate
-  approves **WITH CAUTION** and halves the leg to $5.00, executed on
-  paper at ~$1.0007/USDC. Include only if the video is under time;
-  cut this before cutting the block.
+  **HOLDS it for review** and the trade is blocked (changed Dec 6,
+  2026, on the DOT review; the gate used to approve it with a halved
+  leg). Include only if the video is under time; cut this before
+  cutting the block.
 
 ## 1:40–2:25 — The blocked trade (45s)
 

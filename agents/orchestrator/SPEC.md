@@ -5,12 +5,20 @@
 ## The gate rule
 
 ```
-trade approved  ⟺  Safety verdict != AVOID
-                    AND Scout verdict == PASS
+trade approved  ⟺  Safety verdict == SAFE (complete report)
+                    AND Scout verdict == PASS (complete report)
                     AND guardrails (size, slippage, daily cap) all pass
 ```
 
 Anything else = blocked, with the reasons in plain words.
+
+- **WATCH is held for review, never approved** (changed Dec 6, 2026, on
+  the DOT review — the previous rule approved WATCH + PASS with a
+  halved leg). Safety uses WATCH both for known caution flags and for
+  missing evidence (UNKNOWN), and the gate approves on neither.
+- **Completeness is validated at the gate, independently of the verdict
+  functions:** both reports must carry all 8 checks with recognized
+  statuses, or the trade is blocked.
 
 ## How the agents talk (Gensyn AXL track)
 
@@ -28,6 +36,6 @@ For every request, one plain-language card:
 
 ## Hard rules
 
-- The Orchestrator never overrides a Safety AVOID or a Scout FAIL.
+- The Orchestrator never overrides a Safety AVOID or WATCH, or a Scout FAIL.
 - The Orchestrator never invents a trade plan — plans come from the user.
 - Everything is logged: every verdict, every gate decision, every execution.

@@ -18,6 +18,7 @@ Built from Paul's wallet-screening work: the 10-of-14 green-day bar, the top-100
 ## Verdict rules
 
 - **PASS** only if every check clears. A PASS means "worth studying" — never "copy this wallet".
+- **Completeness (Dec 6, 2026, DOT review):** PASS requires every one of the 8 checks to be present and explicitly PASS. A missing check or an unrecognized status is treated as UNKNOWN, which blocks a PASS (verdict FAIL).
 - **FAIL** names the exact check that failed (e.g. "16,522 tokens created — deployer, not a trader").
 - A wallet that fails the age bar goes on a watch list with a re-check date, not in the bin.
 

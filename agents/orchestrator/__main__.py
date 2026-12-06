@@ -3,7 +3,7 @@
   python -m agents.orchestrator --demo
       Full gated demo end to end: good trade executes on paper, then
       the AVOID token is blocked on camera. (Add --demo-watch for the
-      WATCH-approved-with-caution case too.)
+      WATCH held-for-review case too.)
 
   python -m agents.orchestrator --token <addr> --chain <ethereum|base> \\
       --wallet <solana wallet> --amount-usd 10 --schedule "daily x 7" \\
@@ -27,7 +27,7 @@ def main(argv=None) -> int:
     parser.add_argument("--demo", action="store_true",
                         help="run the demo flow (good trade + blocked trade)")
     parser.add_argument("--demo-watch", action="store_true",
-                        help="demo flow plus the WATCH approved-with-caution case")
+                        help="demo flow plus the WATCH held-for-review case")
     parser.add_argument("--token", help="token contract address to buy")
     parser.add_argument("--chain", default="base", help="ethereum | base")
     parser.add_argument("--wallet", help="Solana wallet address to screen")

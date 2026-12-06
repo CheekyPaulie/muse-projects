@@ -254,7 +254,10 @@ def _dexscreener_pairs(chain: str, address: str):
     )
     if data is None:
         return [], err or "bad response"
-    pairs = [p for p in data.get("pairs", []) if p.get("chainId") == chain]
+    # DexScreener returns {"pairs": null} for tokens with no pairs —
+    # .get("pairs", []) returns None in that case, not the default,
+    # and iterating None crashes the screen (CRD, Dec 6, 2026).
+    pairs = [p for p in (data.get("pairs") or []) if p.get("chainId") == chain]
     return pairs, None
 
 
@@ -732,8 +735,51 @@ def _check_honeypot(w3, token_contract, token, pairs, goplus, hp):
 
 # ------------------------------------------------------------------- verdict
 
+# The verdict function only trusts a complete report: every check below
+# must be present with a status from ALLOWED_STATUSES. A missing check
+# or an unrecognized status is normalized to UNKNOWN ("no evidence") —
+# it can never silently contribute to a SAFE. (DOT review, Dec 6, 2026:
+# the previous version returned SAFE for an empty or partial dict.)
+REQUIRED_CHECKS = (
+    "contract_verified",
+    "holder_concentration",
+    "deployer_history",
+    "mint_pause_blacklist",
+    "governance",
+    "oracle_liveness",
+    "liquidity",
+    "honeypot",
+)
+ALLOWED_STATUSES = ("PASS", "FAIL", "WATCH", "UNKNOWN")
+
+
 def _verdict(checks: dict[str, tuple[str, str]]) -> tuple[str, list[str]]:
-    """Apply the SPEC verdict rules. Returns (verdict, reasons)."""
+    """Apply the SPEC verdict rules. Returns (verdict, reasons).
+
+    Completeness is enforced first: every REQUIRED_CHECKS entry must be
+    present with a status from ALLOWED_STATUSES. A missing entry or an
+    unrecognized status becomes UNKNOWN and the reason says so. SAFE is
+    reserved for a complete report in which every check passed.
+    """
+    normalized: dict[str, tuple[str, str]] = {}
+    for name in REQUIRED_CHECKS:
+        entry = checks.get(name)
+        if entry is None:
+            normalized[name] = ("UNKNOWN", f"{name.replace('_', ' ')}: no evidence — check missing from report")
+        elif entry[0] not in ALLOWED_STATUSES:
+            normalized[name] = ("UNKNOWN", f"{name.replace('_', ' ')}: invalid status {entry[0]!r} — treated as no evidence")
+        else:
+            normalized[name] = entry
+    # An extra check the contract does not know about is still evidence:
+    # a FAIL or WATCH/UNKNOWN there must not be silently dropped.
+    for name, entry in checks.items():
+        if name not in REQUIRED_CHECKS:
+            if entry[0] not in ALLOWED_STATUSES:
+                normalized[name] = ("UNKNOWN", f"{name.replace('_', ' ')}: invalid status {entry[0]!r} — treated as no evidence")
+            else:
+                normalized[name] = entry
+    checks = normalized
+
     fails = {k: v for k, v in checks.items() if v[0] == "FAIL"}
     watches = {k: v for k, v in checks.items() if v[0] in ("WATCH", "UNKNOWN")}
     reasons = []

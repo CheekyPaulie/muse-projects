@@ -20,6 +20,7 @@ Built from Paul's EVM token triage protocol (`evm_token_triage` skill) — the s
 - **AVOID** if any one of: unverified source + concentrated holders, mint power in a single key with no cap, sells blocked, dead oracle with no fallback.
 - **WATCH** if: powers exist but are behind a multisig + timelock, or liquidity is thin, or the deployer has a mixed history.
 - **SAFE** if: verified source, distributed holders, no dangerous powers or powers behind strong governance, live oracle, real liquidity.
+- **Completeness (Dec 6, 2026, DOT review):** SAFE is reserved for a complete report — all 8 checks present with a recognized status (PASS/FAIL/WATCH/UNKNOWN). A missing check or an unrecognized status is treated as UNKNOWN (no evidence) and can never contribute to a SAFE. An UNKNOWN check produces a WATCH verdict, which the gate holds for review.
 - Every verdict carries its reasons in plain words — no verdict without evidence.
 
 ## Hard rules

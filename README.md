@@ -34,7 +34,7 @@ A trade only happens after two independent agents sign off on it — and a bad t
 cp .env.example .env   # fill in API keys — never commit .env
 pip install -r requirements.txt
 python -m agents.orchestrator --demo          # gated demo: paper trade + blocked trade
-python -m agents.orchestrator --demo-watch    # demo plus the WATCH approved-with-caution case
+python -m agents.orchestrator --demo-watch    # demo plus the WATCH held-for-review case
 python -m agents.safety.agent <token> <ethereum|base>   # screen one token
 python -m agents.scout.agent <wallet> [--snapshot <path>]  # screen one wallet
 python -m agents.executor.agent --token <addr> --chain base --amount-usd 10  # one paper leg

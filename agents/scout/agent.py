@@ -412,10 +412,48 @@ def _check_green_days(wallet: str, snapshot_green=None):
 
 # ------------------------------------------------------------------- verdict
 
+# The verdict function only trusts a complete report: every check below
+# must be present with a status from ALLOWED_STATUSES. A missing check
+# or an unrecognized status is normalized to UNKNOWN ("no evidence"),
+# which blocks a PASS. (DOT review, Dec 6, 2026: the previous version
+# returned PASS for an empty or partial dict.)
+REQUIRED_CHECKS = (
+    "pnl_30d",
+    "win_rate",
+    "pnl_7d",
+    "tokens_created",
+    "wallet_age",
+    "tags",
+    "trade_count",
+    "green_days",
+)
+ALLOWED_STATUSES = ("PASS", "FAIL", "UNKNOWN")
+
+
 def _verdict(checks: dict[str, tuple[str, str]]) -> tuple[str, list[str]]:
-    """PASS only if every check clears. Anything else names the exact
-    check that decided it. An UNKNOWN check blocks a PASS — a verdict
-    never rests on a check that did not run."""
+    """PASS only if every REQUIRED_CHECKS entry is present and explicitly
+    PASS. Anything else names the exact check that decided it. An
+    UNKNOWN check blocks a PASS — a verdict never rests on a check that
+    did not run, and a missing or invalid entry counts as not run."""
+    normalized: dict[str, tuple[str, str]] = {}
+    for name in REQUIRED_CHECKS:
+        entry = checks.get(name)
+        if entry is None:
+            normalized[name] = ("UNKNOWN", f"{name.replace('_', ' ')}: no evidence — check missing from report")
+        elif entry[0] not in ALLOWED_STATUSES:
+            normalized[name] = ("UNKNOWN", f"{name.replace('_', ' ')}: invalid status {entry[0]!r} — treated as no evidence")
+        else:
+            normalized[name] = entry
+    # An extra check the contract does not know about is still evidence:
+    # a FAIL or UNKNOWN there must not be silently dropped.
+    for name, entry in checks.items():
+        if name not in REQUIRED_CHECKS:
+            if entry[0] not in ALLOWED_STATUSES:
+                normalized[name] = ("UNKNOWN", f"{name.replace('_', ' ')}: invalid status {entry[0]!r} — treated as no evidence")
+            else:
+                normalized[name] = entry
+    checks = normalized
+
     fails = {k: v for k, v in checks.items() if v[0] in ("FAIL", "UNKNOWN")}
     reasons = []
     if fails:

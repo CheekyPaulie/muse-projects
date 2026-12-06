@@ -5,17 +5,22 @@ Agent (screens the token) and the Scout Agent (screens the wallet
 pattern), and only lets the Executor act when BOTH clear it.
 
 THE GATE RULE (plan doc + SPEC — unambiguous, never overridden):
-    trade approved  <=>  Safety verdict != AVOID
-                         AND Scout verdict == PASS
+    trade approved  <=>  Safety verdict == SAFE (complete report)
+                         AND Scout verdict == PASS (complete report)
                          AND all guardrails pass
 That means:
   - SAFE + PASS  -> approved
   - SAFE + FAIL  -> BLOCKED (wallet pattern failed)
   - AVOID + PASS -> BLOCKED (token is AVOID)
-  - WATCH + PASS -> APPROVED WITH CAUTION: the leg size is halved and
-    the card says so. WATCH is not a block — the plan is explicit
-    that only AVOID blocks on the token side. The WATCH reasons are
-    always shown on the card so the user sees what they are accepting.
+  - WATCH + PASS -> BLOCKED, held for review. WATCH is never approved:
+    Safety uses WATCH both for known caution flags and for missing
+    evidence (UNKNOWN), and the gate approves on neither. The WATCH
+    reasons are always shown on the card so the user sees what was
+    held. (Changed Dec 6, 2026, on the DOT review: the previous rule
+    approved WATCH + PASS with a halved leg.)
+  - Any incomplete report, or a verdict outside SAFE/WATCH/AVOID or
+    PASS/FAIL, -> BLOCKED. The gate validates report completeness
+    independently of the verdict functions.
 
 CHECKER STEP (Gensyn AXL track — peer-to-peer verification, visible):
 before the gate, BOTH screens are re-run fresh a second time and the
@@ -83,16 +88,86 @@ WETH_ETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
 class GateDecision:
     approved: bool
     reason: str
-    caution: str | None = None  # set when WATCH + PASS: approved, reduced size
+    caution: str | None = None  # unused since Dec 6, 2026: WATCH no longer approves
+
+
+# Report completeness, checked independently at the gate. The verdict
+# functions enforce this themselves; this is a second check at the
+# point where money moves, so a hand-built report that claims SAFE or
+# PASS on a partial set of checks cannot reach the Executor.
+SAFETY_REQUIRED_CHECKS = (
+    "contract_verified",
+    "holder_concentration",
+    "deployer_history",
+    "mint_pause_blacklist",
+    "governance",
+    "oracle_liveness",
+    "liquidity",
+    "honeypot",
+)
+SCOUT_REQUIRED_CHECKS = (
+    "pnl_30d",
+    "win_rate",
+    "pnl_7d",
+    "tokens_created",
+    "wallet_age",
+    "tags",
+    "trade_count",
+    "green_days",
+)
+SAFETY_ALLOWED_STATUSES = {"PASS", "FAIL", "WATCH", "UNKNOWN"}
+SCOUT_ALLOWED_STATUSES = {"PASS", "FAIL", "UNKNOWN"}
+
+
+def _report_statuses(checks: dict | None) -> dict[str, str]:
+    """Parse the 'STATUS: detail' strings in a report's checks dict."""
+    out: dict[str, str] = {}
+    for name, result in (checks or {}).items():
+        out[name] = (result or "").split(":", 1)[0].strip().upper()
+    return out
+
+
+def _reports_complete(safety: SafetyReport, scout: SafetyReport) -> bool:
+    """True only if both reports carry every required check with a
+    recognized status. A report that fails this cannot approve a trade,
+    whatever verdict string it carries."""
+    s = _report_statuses(getattr(safety, "checks", None))
+    if any(name not in s for name in SAFETY_REQUIRED_CHECKS):
+        return False
+    if any(s.get(name) not in SAFETY_ALLOWED_STATUSES for name in SAFETY_REQUIRED_CHECKS):
+        return False
+    w = _report_statuses(getattr(scout, "checks", None))
+    if any(name not in w for name in SCOUT_REQUIRED_CHECKS):
+        return False
+    if any(w.get(name) not in SCOUT_ALLOWED_STATUSES for name in SCOUT_REQUIRED_CHECKS):
+        return False
+    return True
 
 
 def decide(safety: SafetyReport, scout: ScoutReport) -> tuple[bool, str]:
-    """The gate rule. Never overridden."""
+    """The gate rule. Never overridden.
+
+    Approval requires a COMPLETE Safety SAFE and a COMPLETE Scout PASS.
+    WATCH is held for review — it never approves, including a WATCH
+    that comes from missing evidence (UNKNOWN). AVOID, any Scout
+    non-PASS, an unknown verdict, or an incomplete report is blocked.
+    (DOT review, Dec 6, 2026: the previous rule approved WATCH + PASS.)
+    """
+    if safety.verdict not in ("SAFE", "WATCH", "AVOID"):
+        return False, f"Blocked: unrecognized Safety verdict {safety.verdict!r} — no verdict without evidence"
     if safety.verdict == "AVOID":
         return False, f"Blocked: token is AVOID — {'; '.join(safety.reasons)}"
-    if scout.verdict != "PASS":
+    if scout.verdict == "FAIL":
         return False, f"Blocked: wallet pattern FAIL — {'; '.join(scout.reasons)}"
-    return True, "Approved: both agents cleared it."
+    if not _reports_complete(safety, scout):
+        return False, ("Blocked: incomplete screening report — a verdict must rest on "
+                       "all 8 Safety checks and all 8 Scout checks with recognized statuses")
+    if safety.verdict == "WATCH":
+        return False, (f"Blocked: token is WATCH — held for review, not approved. "
+                       f"{'; '.join(safety.reasons[:2])}")
+    if scout.verdict != "PASS":
+        return False, f"Blocked: unrecognized Scout verdict {scout.verdict!r} — no verdict without evidence"
+    return True, "Approved: Safety SAFE and Scout PASS, both complete."
 
 
 def corroborating_sources(safety: SafetyReport) -> set[str]:
@@ -270,19 +345,11 @@ def run_request(token_address: str, chain: str, wallet: str, plan: TradePlan,
         result["card"] = format_card(result)
         return result
 
-    # 4. The gate. WATCH + PASS is approved WITH CAUTION (leg halved).
+    # 4. The gate. Only a complete SAFE + complete PASS approves;
+    # WATCH is held for review (DOT review, Dec 6, 2026).
     approved, gate_reason = decide(safety, scout)
     caution = None
     exec_plan = plan
-    if approved and safety.verdict == "WATCH":
-        caution = (f"WATCH token — approved with caution: leg size halved "
-                   f"from ${plan.amount_usd:,.2f} to "
-                   f"${plan.amount_usd / 2:,.2f}. WATCH reasons: "
-                   f"{'; '.join(safety.reasons[:2])}")
-        exec_plan = TradePlan(token=plan.token, chain=plan.chain,
-                              amount_usd=round(plan.amount_usd / 2, 2),
-                              schedule=plan.schedule,
-                              pay_token=plan.pay_token)
     _log_event({"type": "gate", "approved": approved, "reason": gate_reason,
                 "caution": caution})
     if not approved:
@@ -322,7 +389,7 @@ def run_request(token_address: str, chain: str, wallet: str, plan: TradePlan,
 def run_demo(watch: bool = False) -> int:
     """The end-to-end demo: a good trade executes on paper, then the
     AVOID token is blocked on camera. With --demo-watch, a WATCH token
-    is also shown approved-with-caution (leg halved)."""
+    is also shown held for review (blocked, not approved)."""
     snapshot = json.loads(DEMO_SNAPSHOT.read_text())
     print("TRIDENT — gated trade demo (PAPER MODE — no real funds)")
     print("A trade only happens after two independent agents sign off.")
@@ -347,7 +414,8 @@ def run_demo(watch: bool = False) -> int:
         print("-" * 64)
         print("CASE 1b — WATCH trade: buy $10 of USDC on Ethereum, paid in WETH")
         print("USDC is WATCH (mint/pause/blacklist behind a single key) — "
-              "the gate approves WITH CAUTION and halves the leg to $5.")
+              "the gate HOLDS it for review instead of approving it "
+              "(changed Dec 6, 2026, on the DOT review).")
         print("-" * 64)
         plan_w = TradePlan(token=USDC_ETH, chain="ethereum", amount_usd=10.0,
                            schedule="daily x 7", pay_token=WETH_ETH)
@@ -370,7 +438,11 @@ def run_demo(watch: bool = False) -> int:
                           snapshot=snapshot, paper_mode=True)
     print(result2["card"])
     print()
-    print("Demo done: one paper trade executed, one bad trade blocked.")
+    if watch:
+        print("Demo done: one paper trade executed, two trades blocked "
+              "(AVOID token + WATCH token held for review).")
+    else:
+        print("Demo done: one paper trade executed, one bad trade blocked.")
     print("Logs: agents/orchestrator/runs/  |  "
           "Execution records: agents/executor/executions/")
     return 0
